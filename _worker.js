@@ -1,7 +1,7 @@
-// 👇👇 غير example.com بالرابط اللي عايز تفتحه 👇👇
-const TARGET = "fitgirl-repacks.site";
+// 👇 غير example.com بالرابط اللي عايزه يفتح افتراضياً
+const TARGET = "https://example.com";
 
-// اختياري: اكتب باسورد لو عايز تقفل البروكسي على نفسك، أو سيبه فاضي ""
+// اختياري: باسورد لحماية البروكسي لو حبيت، أو سيبه فاضي ""
 const SECRET_KEY = "";
 
 const ALLOW_ANY_EXTERNAL = true;
@@ -36,7 +36,7 @@ export default {
       const baseStr = /^https?:\/\//i.test(TARGET) ? TARGET : `https://${TARGET}`;
       const baseTarget = new URL(baseStr);
 
-      // 1. فحص الباسورد لو تم تعيينه
+      // 1. فحص الباسورد
       const auth = checkAndHandleAuth(request, proxyUrl);
       if (auth.response) return auth.response;
       const { cleanPathname, cleanSearch, keyPrefix } = auth;
@@ -54,7 +54,7 @@ export default {
       }
       const { targetUrl, forceDownload, isExternal } = parsed;
 
-      // 3. حماية SSRF ومنع الـ Loop
+      // 3. منع الـ Loop وحماية SSRF
       if (targetUrl.hostname === proxyUrl.hostname) {
         return new Response("Error: Proxy loop detected.", { status: 400 });
       }
@@ -69,7 +69,7 @@ export default {
         return new Response("Error: External host not allowed.", { status: 403 });
       }
 
-      // 4. تجهيز هيدرز الطلب المرسل للموقع الأصلي
+      // 4. تجهيز هيدرز الطلب
       const isWebSocket = request.headers.get("upgrade")?.toLowerCase() === "websocket";
       const reqHeaders = new Headers(request.headers);
 
@@ -124,14 +124,14 @@ export default {
 
       if (isWebSocket) return fetch(upstreamRequest);
 
-      // 5. جلب الاستجابة من السيرفر الأصلي
+      // 5. جلب الاستجابة
       const upstreamResponse = await fetch(upstreamRequest);
 
-      // 6. تنظيف وتعديل هيدرز الرد
+      // 6. هيدرز الرد
       const resHeaders = new Headers(upstreamResponse.headers);
       for (const h of STRIP_RES_HEADERS) resHeaders.delete(h);
 
-      // توجيه التحويلات (Redirects) عبر البروكسي
+      // توجيه التحويلات عبر البروكسي
       if (
         upstreamResponse.status >= 300 &&
         upstreamResponse.status < 400 &&
@@ -182,7 +182,7 @@ export default {
       }
       resHeaders.set("access-control-expose-headers", "*");
 
-      // إجبار التحميل المباشر مع /__dl__/
+      // إجبار التحميل مع /__dl__/
       if (forceDownload && upstreamResponse.ok) {
         const existingDisp = resHeaders.get("content-disposition");
         if (existingDisp) {
@@ -212,7 +212,7 @@ export default {
       const contentDisp = (resHeaders.get("content-disposition") || "").toLowerCase();
       const isAttachment = contentDisp.includes("attachment") || forceDownload;
 
-      // 7. تعديل ملفات التصميم CSS (عشان الخلفيات والأيقونات والخطوط تشتغل)
+      // 7. تعديل ملفات CSS
       const contentLen = Number(resHeaders.get("content-length") || 0);
       if (
         REWRITE_HTML_AND_CSS &&
@@ -235,7 +235,7 @@ export default {
         });
       }
 
-      // 8. تعديل صفحات HTML بالكامل (الروابط، الصور، الفورم، وحقن سكريبت JS)
+      // 8. تعديل صفحات HTML وحقن صائد النوافذ والإعلانات
       if (
         REWRITE_HTML_AND_CSS &&
         request.method === "GET" &&
@@ -263,7 +263,7 @@ export default {
         });
       }
 
-      // 9. تمرير الصور والفيديوهات والملفات الضخمة مباشرة كـ Stream سريع
+      // 9. تمرير الملفات الضخمة كـ Stream مباشر بدون وسيط
       return new Response(upstreamResponse.body, {
         status: upstreamResponse.status,
         statusText: upstreamResponse.statusText,
@@ -427,8 +427,8 @@ function createHtmlRewriter(targetUrl, proxyOrigin, keyPrefix, isExternal) {
     },
   });
 
-  // سكريبت خفيف يتزرع في الصفحة عشان يمسك طلبات البحث والـ fetch الديناميكية في الـ JS
-  const hookScript = `<script>(function(){if(window.__px)return;window.__px=1;var P=location.origin,K=${JSON.stringify(keyPrefix)},C=${JSON.stringify(targetUrl.href)},T=${JSON.stringify(targetUrl.origin)},E=${isExternal ? 1 : 0};function w(u){if(!u||typeof u!=="string")return u;var s=u.trim();if(!s||s[0]==="#"||s.indexOf(P+K+"/go/")===0||/^(javascript|mailto|tel|data|blob|about|magnet):/i.test(s))return u;try{if(s.indexOf(P+"/")===0){var x=new URL(s);return E&&x.pathname.indexOf(K+"/go/")!==0?P+K+"/go/"+T+x.pathname+x.search+x.hash:u}if(s[0]==="/"&&s[1]!=="/"){if(K&&s.indexOf(K+"/")===0)return u;return E?P+K+"/go/"+T+s:K+s}var r=new URL(s,C);if(r.protocol!=="http:"&&r.protocol!=="https:")return u;return(!E&&r.origin===T)?K+r.pathname+r.search+r.hash:P+K+"/go/"+r.href}catch(e){return u}}var f=window.fetch;window.fetch=function(a,b){try{if(typeof a==="string")a=w(a);else if(a instanceof URL)a=w(a.href);else if(a&&a.url)a=new Request(w(a.url),a)}catch(e){}return f.call(this,a,b)};var o=XMLHttpRequest.prototype.open;XMLHttpRequest.prototype.open=function(m,u){try{if(typeof u==="string")arguments[1]=w(u);else if(u instanceof URL)arguments[1]=w(u.href)}catch(e){}return o.apply(this,arguments)};var g=window.open;window.open=function(u,t,q){try{if(typeof u==="string")u=w(u)}catch(e){}return g.call(this,u,t,q)};document.addEventListener("submit",function(e){var m=e.target;if(m&&m.tagName==="FORM"){var a=m.getAttribute("action");if(a)m.setAttribute("action",w(a))}},true)})();</script>`;
+  // سكريبت صائد النوافذ والروابط الديناميكية المحسّن
+  const hookScript = `<script>(function(){if(window.__px)return;window.__px=1;var P=location.origin,K=${JSON.stringify(keyPrefix)},C=${JSON.stringify(targetUrl.href)},T=${JSON.stringify(targetUrl.origin)},E=${isExternal ? 1 : 0};function w(u){if(!u||typeof u!=="string")return u;var s=u.trim();if(!s||s[0]==="#"||s.indexOf(P+K+"/go/")===0||/^(javascript|mailto|tel|data|blob|about|magnet):/i.test(s))return u;try{if(s.indexOf(P+"/")===0){var x=new URL(s);return E&&x.pathname.indexOf(K+"/go/")!==0?P+K+"/go/"+T+x.pathname+x.search+x.hash:u}if(s[0]==="/"&&s[1]!=="/"){if(K&&s.indexOf(K+"/")===0)return u;return E?P+K+"/go/"+T+s:K+s}var r=new URL(s,C);if(r.protocol!=="http:"&&r.protocol!=="https:")return u;return(!E&&r.origin===T)?K+r.pathname+r.search+r.hash:P+K+"/go/"+r.href}catch(e){return u}}window.open=function(u){if(u)location.href=w(u);return null;};document.addEventListener("click",function(e){var a=e.target.closest("a");if(a&&a.href){a.target="_self";var n=w(a.href);if(n!==a.href){a.href=n;}}},true);try{var _c=HTMLAnchorElement.prototype.click;HTMLAnchorElement.prototype.click=function(){if(this.href){this.target="_self";this.href=w(this.href);}return _c.apply(this,arguments);};}catch(e){}var f=window.fetch;window.fetch=function(a,b){try{if(typeof a==="string")a=w(a);else if(a instanceof URL)a=w(a.href);else if(a&&a.url)a=new Request(w(a.url),a)}catch(e){}return f.call(this,a,b)};var o=XMLHttpRequest.prototype.open;XMLHttpRequest.prototype.open=function(m,u){try{if(typeof u==="string")arguments[1]=w(u);else if(u instanceof URL)arguments[1]=w(u.href)}catch(e){}return o.apply(this,arguments)};document.addEventListener("submit",function(e){var m=e.target;if(m&&m.tagName==="FORM"){var a=m.getAttribute("action");if(a)m.setAttribute("action",w(a))}},true)})();</script>`;
 
   return new HTMLRewriter()
     .on("head", {
@@ -465,6 +465,11 @@ function createHtmlRewriter(targetUrl, proxyOrigin, keyPrefix, isExternal) {
     .on("form[action]", rewriteAttr("action"))
     .on("object[data]", rewriteAttr("data"))
     .on("video[poster]", rewriteAttr("poster"))
+    .on("a[target]", {
+      element(el) {
+        el.setAttribute("target", "_self"); // منع فتح نوافذ جديدة
+      },
+    })
     .on("script[integrity], link[integrity]", {
       element(el) {
         el.removeAttribute("integrity");
