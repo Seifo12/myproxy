@@ -1,5 +1,5 @@
 // 👇👇 غير example.com بالرابط اللي عايز تفتحه 👇👇
-const TARGET = "https://example.com";
+const TARGET = "fitgirl-repacks.site";
 
 // اختياري: اكتب باسورد لو عايز تقفل البروكسي على نفسك، أو سيبه فاضي ""
 const SECRET_KEY = "";
