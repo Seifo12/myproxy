@@ -1,5 +1,5 @@
 // 👇 غير example.com بالرابط اللي عايزه يفتح افتراضياً
-const TARGET = "https://example.com";
+const TARGET = "fitgirl-repacks.site";
 
 // اختياري: باسورد لحماية البروكسي لو حبيت، أو سيبه فاضي ""
 const SECRET_KEY = "";
