@@ -42,7 +42,7 @@ export default {
       if (auth.response) return auth.response;
       const { cleanPathname, cleanSearch, keyPrefix } = auth;
 
-      // 2. عرض الصفحة الرئيسية للمتصفح لو طلب /__home__ أو لو DEFAULT_TARGET فاضي
+      // 2. الصفحة الرئيسية للمتصفح
       if (
         cleanPathname === "/__home__" ||
         cleanPathname === "/__home__/" ||
@@ -51,7 +51,7 @@ export default {
         return renderBrowserHome(keyPrefix);
       }
 
-      // 3. تحديد الرابط المستهدف
+      // 3. استخراج الرابط المستهدف
       const parsed = resolveTargetUrl(
         cleanPathname,
         cleanSearch,
@@ -135,7 +135,7 @@ export default {
 
       if (isWebSocket) return fetch(upstreamRequest);
 
-      // 6. جلب الاستجابة من المصدر
+      // 6. جلب الاستجابة
       const upstreamResponse = await fetch(upstreamRequest);
 
       // 7. تجهيز هيدرز الرد
@@ -246,7 +246,7 @@ export default {
         });
       }
 
-      // 9. تعديل صفحات HTML وحقن شريط المتصفح والسكريبت الذكي (للمستندات فقط وليس AJAX)
+      // 9. تعديل صفحات HTML وحقن حارس التنقل والواجهة
       if (
         REWRITE_HTML_AND_CSS &&
         request.method === "GET" &&
@@ -286,7 +286,7 @@ export default {
         });
       }
 
-      // 10. تمرير الملفات الضخمة وكل البيانات الأخرى كـ Stream مباشر بدون تدخل
+      // 10. تمرير الملفات الضخمة مباشرة كـ Stream بدون تدخل
       return new Response(upstreamResponse.body, {
         status: upstreamResponse.status,
         statusText: upstreamResponse.statusText,
@@ -449,6 +449,8 @@ function buildClientInjection(targetUrl, keyPrefix, isExternal, injectToolbar) {
     "function saveCfg(c){try{localStorage.setItem('__px_settings_v1',JSON.stringify(c))}catch(e){}}" +
     "function w(u){if(!u||typeof u!=='string')return u;var s=u.trim();if(!s||s[0]==='#'||s.indexOf(P+K+'/go/')===0||/^(javascript|mailto|tel|data|blob|about|magnet):/i.test(s))return u;try{if(s.indexOf(P+'/')===0){var x=new URL(s);return E&&x.pathname.indexOf(K+'/go/')!==0?P+K+'/go/'+T+x.pathname+x.search+x.hash:u}if(s[0]==='/'&&s[1]!=='/'){if(K&&s.indexOf(K+'/')===0)return u;return E?P+K+'/go/'+T+s:K+s}var r=new URL(s,C);if(r.protocol!=='http:'&&r.protocol!=='https:')return u;return(!E&&r.origin===T)?K+r.pathname+r.search+r.hash:P+K+'/go/'+r.href}catch(e){return u}}" +
     "function navInput(q,dl){q=(q||'').trim();if(!q)return;var isUrl=/^https?:\\/\\//i.test(q)||(!/\\s/.test(q)&&/^[a-z0-9-]+(\\.[a-z0-9-]+)+([\\/:?#].*)?$/i.test(q));var dest;if(isUrl){dest=/^https?:\\/\\//i.test(q)?q:'https://'+q}else{var eng=getCfg().engine||'bing';var map={bing:'https://www.bing.com/search?q=',ddg:'https://lite.duckduckgo.com/lite/?q=',wiki_ar:'https://ar.wikipedia.org/w/index.php?search=',wiki_en:'https://en.wikipedia.org/w/index.php?search='};dest=(map[eng]||map.bing)+encodeURIComponent(q)}location.href=P+K+(dl?'/__dl__':'')+'/go/'+dest}" +
+    // صائد التنقلات المركزي (Navigation API) لمنع الهروب عبر location.href أو JS أو أزرار التحميل
+    "if(window.navigation&&window.navigation.addEventListener){window.navigation.addEventListener('navigate',function(ev){try{if(!ev.cancelable||ev.hashChange||!ev.destination||ev.destination.sameDocument||ev.formData||ev.navigationType==='reload'||ev.navigationType==='traverse')return;var d=ev.destination.url;if(!d||d.indexOf(P+K+'/__home__')===0||d.indexOf(P+K+'/go/')===0||d.indexOf(P+K+'/__dl__/')===0)return;var u=new URL(d);if(u.protocol!=='http:'&&u.protocol!=='https:')return;var need=(u.origin!==P)||(E&&u.pathname.indexOf(K+'/go/')!==0);if(!need)return;var t=(u.origin!==P)?u.href:(T+u.pathname+u.search+u.hash);var pre=ev.downloadRequest?'/__dl__':'';var fin=P+K+pre+'/go/'+t;ev.preventDefault();setTimeout(function(){if(ev.navigationType==='replace')location.replace(fin);else location.assign(fin)},0)}catch(e){}})}" +
     "window.open=function(u){if(!u)return null;var dest=w(u);var cfg=getCfg();if(cfg.blockPopups){blockedPopups.push({url:u,proxied:dest});if(window.__pxUpdateShield)window.__pxUpdateShield();return null}location.href=dest;return null};" +
     "document.addEventListener('click',function(e){var a=e.target&&e.target.closest?e.target.closest('a'):null;if(a&&a.href){a.target='_self';var n=w(a.href);if(n!==a.href)a.href=n}},true);" +
     "try{var _c=HTMLAnchorElement.prototype.click;HTMLAnchorElement.prototype.click=function(){if(this.href){this.target='_self';this.href=w(this.href)}return _c.apply(this,arguments)}}catch(e){}" +
