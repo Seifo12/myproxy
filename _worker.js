@@ -1,7 +1,7 @@
-// 👇 غير example.com بالرابط اللي عايزه يفتح افتراضياً
-const TARGET = "fitgirl-repacks.site";
+// سيبها فاضية "" عشان يفتحلك الصفحة الرئيسية للمتصفح، أو اكتب رابط لو عايز موقع يفتح تلقائياً
+const DEFAULT_TARGET = "";
 
-// اختياري: باسورد لحماية البروكسي لو حبيت، أو سيبه فاضي ""
+// اختياري: باسورد لحماية البروكسي، أو سيبه فاضي ""
 const SECRET_KEY = "";
 
 const ALLOW_ANY_EXTERNAL = true;
@@ -33,15 +33,25 @@ export default {
   async fetch(request) {
     try {
       const proxyUrl = new URL(request.url);
-      const baseStr = /^https?:\/\//i.test(TARGET) ? TARGET : `https://${TARGET}`;
-      const baseTarget = new URL(baseStr);
+      const baseTarget = DEFAULT_TARGET
+        ? new URL(/^https?:\/\//i.test(DEFAULT_TARGET) ? DEFAULT_TARGET : `https://${DEFAULT_TARGET}`)
+        : null;
 
       // 1. فحص الباسورد
       const auth = checkAndHandleAuth(request, proxyUrl);
       if (auth.response) return auth.response;
       const { cleanPathname, cleanSearch, keyPrefix } = auth;
 
-      // 2. تحديد الرابط المستهدف
+      // 2. عرض الصفحة الرئيسية للمتصفح لو طلب /__home__ أو لو DEFAULT_TARGET فاضي
+      if (
+        cleanPathname === "/__home__" ||
+        cleanPathname === "/__home__/" ||
+        ((cleanPathname === "/" || cleanPathname === "") && !baseTarget && !hasGoReferer(request, proxyUrl))
+      ) {
+        return renderBrowserHome(keyPrefix);
+      }
+
+      // 3. تحديد الرابط المستهدف
       const parsed = resolveTargetUrl(
         cleanPathname,
         cleanSearch,
@@ -54,7 +64,7 @@ export default {
       }
       const { targetUrl, forceDownload, isExternal } = parsed;
 
-      // 3. منع الـ Loop وحماية SSRF
+      // 4. حماية SSRF ومنع الـ Loop
       if (targetUrl.hostname === proxyUrl.hostname) {
         return new Response("Error: Proxy loop detected.", { status: 400 });
       }
@@ -63,13 +73,14 @@ export default {
       }
       if (
         !ALLOW_ANY_EXTERNAL &&
+        baseTarget &&
         targetUrl.hostname !== baseTarget.hostname &&
         !targetUrl.hostname.endsWith("." + baseTarget.hostname)
       ) {
         return new Response("Error: External host not allowed.", { status: 403 });
       }
 
-      // 4. تجهيز هيدرز الطلب
+      // 5. تجهيز هيدرز الطلب
       const isWebSocket = request.headers.get("upgrade")?.toLowerCase() === "websocket";
       const reqHeaders = new Headers(request.headers);
 
@@ -124,14 +135,14 @@ export default {
 
       if (isWebSocket) return fetch(upstreamRequest);
 
-      // 5. جلب الاستجابة
+      // 6. جلب الاستجابة من المصدر
       const upstreamResponse = await fetch(upstreamRequest);
 
-      // 6. هيدرز الرد
+      // 7. تجهيز هيدرز الرد
       const resHeaders = new Headers(upstreamResponse.headers);
       for (const h of STRIP_RES_HEADERS) resHeaders.delete(h);
 
-      // توجيه التحويلات عبر البروكسي
+      // معالجة التحويلات (301/302/303/307/308)
       if (
         upstreamResponse.status >= 300 &&
         upstreamResponse.status < 400 &&
@@ -141,7 +152,7 @@ export default {
           const resolvedLoc = new URL(resHeaders.get("location"), targetUrl);
           if (resolvedLoc.protocol === "http:" || resolvedLoc.protocol === "https:") {
             const dlPrefix = forceDownload ? "/__dl__" : "";
-            if (!isExternal && resolvedLoc.origin === baseTarget.origin) {
+            if (!isExternal && baseTarget && resolvedLoc.origin === baseTarget.origin) {
               resHeaders.set(
                 "location",
                 `${proxyUrl.origin}${keyPrefix}${dlPrefix}${resolvedLoc.pathname}${resolvedLoc.search}${resolvedLoc.hash}`
@@ -156,7 +167,7 @@ export default {
         } catch {}
       }
 
-      // إصلاح الكوكيز
+      // معالجة الكوكيز
       if (typeof upstreamResponse.headers.getSetCookie === "function") {
         const cookies = upstreamResponse.headers.getSetCookie();
         if (cookies.length > 0) {
@@ -171,7 +182,7 @@ export default {
         }
       }
 
-      // إضافة CORS
+      // CORS
       const reqOrigin = request.headers.get("origin");
       if (reqOrigin) {
         resHeaders.set("access-control-allow-origin", reqOrigin);
@@ -212,7 +223,7 @@ export default {
       const contentDisp = (resHeaders.get("content-disposition") || "").toLowerCase();
       const isAttachment = contentDisp.includes("attachment") || forceDownload;
 
-      // 7. تعديل ملفات CSS
+      // 8. تعديل ملفات CSS
       const contentLen = Number(resHeaders.get("content-length") || 0);
       if (
         REWRITE_HTML_AND_CSS &&
@@ -235,7 +246,7 @@ export default {
         });
       }
 
-      // 8. تعديل صفحات HTML وحقن صائد النوافذ والإعلانات
+      // 9. تعديل صفحات HTML وحقن شريط المتصفح والسكريبت الذكي (للمستندات فقط وليس AJAX)
       if (
         REWRITE_HTML_AND_CSS &&
         request.method === "GET" &&
@@ -244,7 +255,19 @@ export default {
         !isAttachment &&
         upstreamResponse.body
       ) {
-        const rewriter = createHtmlRewriter(targetUrl, proxyUrl.origin, keyPrefix, isExternal);
+        const fetchDest = (request.headers.get("sec-fetch-dest") || "").toLowerCase();
+        const isXhr = request.headers.get("x-requested-with")?.toLowerCase() === "xmlhttprequest";
+        const injectHook = !isXhr && (!fetchDest || fetchDest === "document" || fetchDest === "iframe");
+        const injectToolbar = injectHook && fetchDest !== "iframe";
+
+        const rewriter = createHtmlRewriter(
+          targetUrl,
+          proxyUrl.origin,
+          keyPrefix,
+          isExternal,
+          injectHook,
+          injectToolbar
+        );
         const transformed = rewriter.transform(
           new Response(upstreamResponse.body, {
             status: upstreamResponse.status,
@@ -263,7 +286,7 @@ export default {
         });
       }
 
-      // 9. تمرير الملفات الضخمة كـ Stream مباشر بدون وسيط
+      // 10. تمرير الملفات الضخمة وكل البيانات الأخرى كـ Stream مباشر بدون تدخل
       return new Response(upstreamResponse.body, {
         status: upstreamResponse.status,
         statusText: upstreamResponse.statusText,
@@ -279,6 +302,19 @@ export default {
 };
 
 // ================= Helper Functions =================
+
+function hasGoReferer(request, proxyUrl) {
+  const ref = request.headers.get("referer");
+  if (!ref) return false;
+  try {
+    const r = new URL(ref);
+    if (r.origin !== proxyUrl.origin) return false;
+    const p = stripKeyPrefixFromPath(r.pathname).pathname;
+    return p.startsWith("/go/") || p.startsWith("/__dl__/go/") || /^\/https?:\/+/i.test(p);
+  } catch {
+    return false;
+  }
+}
 
 function stripKeyPrefixFromPath(pathname) {
   const match = pathname.match(/^\/__key__\/([^/]+)(\/.*)?$/);
@@ -368,6 +404,10 @@ function resolveTargetUrl(pathname, search, proxyUrl, baseTarget, refererHeader)
     } catch {}
   }
 
+  if (!baseTarget) {
+    return { error: "Missing target URL. Go to /__home__ or use /go/https://...", status: 400 };
+  }
+
   const finalPath =
     path === "/" && baseTarget.pathname !== "/"
       ? baseTarget.pathname + (search || baseTarget.search)
@@ -396,7 +436,86 @@ function normalizeCollapsedScheme(str) {
   return str.replace(/^(https?):\/+/i, (_, proto) => `${proto.toLowerCase()}://`);
 }
 
-function createHtmlRewriter(targetUrl, proxyOrigin, keyPrefix, isExternal) {
+function safeJson(val) {
+  return JSON.stringify(val).replace(/</g, "\\u003c");
+}
+
+function buildClientInjection(targetUrl, keyPrefix, isExternal, injectToolbar) {
+  const hook =
+    "(function(){if(window.__px)return;window.__px=1;" +
+    "var P=location.origin,K=" + safeJson(keyPrefix) + ",C=" + safeJson(targetUrl.href) + ",T=" + safeJson(targetUrl.origin) + ",E=" + (isExternal ? 1 : 0) + ";" +
+    "var blockedPopups=[];" +
+    "function getCfg(){try{return Object.assign({showBar:true,blockPopups:true,pos:'top',minimized:false,engine:'bing'},JSON.parse(localStorage.getItem('__px_settings_v1')||'{}'))}catch(e){return{showBar:true,blockPopups:true,pos:'top',minimized:false,engine:'bing'}}}" +
+    "function saveCfg(c){try{localStorage.setItem('__px_settings_v1',JSON.stringify(c))}catch(e){}}" +
+    "function w(u){if(!u||typeof u!=='string')return u;var s=u.trim();if(!s||s[0]==='#'||s.indexOf(P+K+'/go/')===0||/^(javascript|mailto|tel|data|blob|about|magnet):/i.test(s))return u;try{if(s.indexOf(P+'/')===0){var x=new URL(s);return E&&x.pathname.indexOf(K+'/go/')!==0?P+K+'/go/'+T+x.pathname+x.search+x.hash:u}if(s[0]==='/'&&s[1]!=='/'){if(K&&s.indexOf(K+'/')===0)return u;return E?P+K+'/go/'+T+s:K+s}var r=new URL(s,C);if(r.protocol!=='http:'&&r.protocol!=='https:')return u;return(!E&&r.origin===T)?K+r.pathname+r.search+r.hash:P+K+'/go/'+r.href}catch(e){return u}}" +
+    "function navInput(q,dl){q=(q||'').trim();if(!q)return;var isUrl=/^https?:\\/\\//i.test(q)||(!/\\s/.test(q)&&/^[a-z0-9-]+(\\.[a-z0-9-]+)+([\\/:?#].*)?$/i.test(q));var dest;if(isUrl){dest=/^https?:\\/\\//i.test(q)?q:'https://'+q}else{var eng=getCfg().engine||'bing';var map={bing:'https://www.bing.com/search?q=',ddg:'https://lite.duckduckgo.com/lite/?q=',wiki_ar:'https://ar.wikipedia.org/w/index.php?search=',wiki_en:'https://en.wikipedia.org/w/index.php?search='};dest=(map[eng]||map.bing)+encodeURIComponent(q)}location.href=P+K+(dl?'/__dl__':'')+'/go/'+dest}" +
+    "window.open=function(u){if(!u)return null;var dest=w(u);var cfg=getCfg();if(cfg.blockPopups){blockedPopups.push({url:u,proxied:dest});if(window.__pxUpdateShield)window.__pxUpdateShield();return null}location.href=dest;return null};" +
+    "document.addEventListener('click',function(e){var a=e.target&&e.target.closest?e.target.closest('a'):null;if(a&&a.href){a.target='_self';var n=w(a.href);if(n!==a.href)a.href=n}},true);" +
+    "try{var _c=HTMLAnchorElement.prototype.click;HTMLAnchorElement.prototype.click=function(){if(this.href){this.target='_self';this.href=w(this.href)}return _c.apply(this,arguments)}}catch(e){}" +
+    "var f=window.fetch;window.fetch=function(a,b){try{if(typeof a==='string')a=w(a);else if(a instanceof URL)a=w(a.href);else if(a&&a.url)a=new Request(w(a.url),a)}catch(e){}return f.call(this,a,b)};" +
+    "var o=XMLHttpRequest.prototype.open;XMLHttpRequest.prototype.open=function(m,u){try{if(typeof u==='string')arguments[1]=w(u);else if(u instanceof URL)arguments[1]=w(u.href)}catch(e){}return o.apply(this,arguments)};" +
+    "document.addEventListener('submit',function(e){var m=e.target;if(m&&m.tagName==='FORM'){var a=m.getAttribute('action');if(a)m.setAttribute('action',w(a))}},true);" +
+    (injectToolbar ? (
+      "function saveHistory(){try{var list=JSON.parse(localStorage.getItem('__px_history_v1')||'[]').filter(function(i){return i.url!==C});list.unshift({url:C,title:(document.title||C).slice(0,80),t:Date.now()});localStorage.setItem('__px_history_v1',JSON.stringify(list.slice(0,25)))}catch(e){}}" +
+      "function isBookmarked(){try{var b=JSON.parse(localStorage.getItem('__px_bookmarks_v1')||'[]');return b.some(function(i){return i.url===C})}catch(e){return false}}" +
+      "function toggleBookmark(){try{var b=JSON.parse(localStorage.getItem('__px_bookmarks_v1')||'[]');if(b.some(function(i){return i.url===C})){b=b.filter(function(i){return i.url!==C})}else{b.unshift({url:C,title:(document.title||C).slice(0,40)})}localStorage.setItem('__px_bookmarks_v1',JSON.stringify(b))}catch(e){}}" +
+      "function initUI(){if(window.self!==window.top||document.getElementById('__px_ui_host'))return;saveHistory();var cfg=getCfg();if(!cfg.showBar)return;" +
+      "var host=document.createElement('div');host.id='__px_ui_host';host.style.cssText='all:initial;position:fixed;z-index:2147483647;left:0;right:0;'+(cfg.pos==='bottom'?'bottom:0;':'top:0;')+'pointer-events:none;';" +
+      "var sh=host.attachShadow({mode:'closed'});" +
+      "var css='*{box-sizing:border-box;font-family:system-ui,-apple-system,sans-serif}.bar{pointer-events:auto;display:flex;align-items:center;gap:6px;padding:6px 8px;background:rgba(15,23,42,0.94);backdrop-filter:blur(10px);color:#e2e8f0;border-'+(cfg.pos==='bottom'?'top':'bottom')+':1px solid #334155;box-shadow:0 4px 18px rgba(0,0,0,.35);width:100%}.btn{background:#1e293b;color:#e2e8f0;border:1px solid #334155;border-radius:8px;height:34px;min-width:34px;padding:0 8px;font-size:14px;cursor:pointer;display:inline-flex;align-items:center;justify-content:center;flex-shrink:0;text-decoration:none}.btn:active{transform:scale(.96)}.btn.on{background:#1d4ed8;border-color:#3b82f6;color:#fff}.btn.gold{color:#facc15}.urlbox{flex:1;min-width:80px;height:34px;border-radius:8px;border:1px solid #334155;background:#020617;color:#f8fafc;padding:0 10px;font-size:13px;direction:ltr;outline:none}.urlbox:focus{border-color:#3b82f6}.pill{pointer-events:auto;position:fixed;right:12px;'+(cfg.pos==='bottom'?'bottom:12px;':'top:12px;')+'height:40px;padding:0 12px;border-radius:999px;background:rgba(15,23,42,.92);color:#fff;border:1px solid #3b82f6;box-shadow:0 4px 14px rgba(0,0,0,.4);cursor:pointer;display:flex;align-items:center;gap:6px;font-size:13px;font-weight:600}.popbox{pointer-events:auto;position:fixed;right:10px;'+(cfg.pos==='bottom'?'bottom:52px;':'top:52px;')+'width:300px;max-width:92vw;max-height:260px;overflow:auto;background:#0f172a;border:1px solid #334155;border-radius:10px;padding:10px;color:#e2e8f0;font-size:12px;box-shadow:0 10px 25px rgba(0,0,0,.5);display:none}.popitem{display:block;padding:6px;margin-top:6px;background:#1e293b;border-radius:6px;color:#93c5fd;text-decoration:none;word-break:break-all}';" +
+      "var st=document.createElement('style');st.textContent=css;sh.appendChild(st);" +
+      "var root=document.createElement('div');sh.appendChild(root);" +
+      "function render(){" +
+      "  cfg=getCfg();host.style.top=cfg.pos==='bottom'?'auto':'0';host.style.bottom=cfg.pos==='bottom'?'0':'auto';" +
+      "  if(cfg.minimized){root.innerHTML='<button class=\"pill\" id=\"px_exp\">🌐 متصفح</button>';sh.getElementById('px_exp').onclick=function(){cfg.minimized=false;saveCfg(cfg);render()};return}" +
+      "  var starCls=isBookmarked()?'btn gold':'btn';" +
+      "  var shCls=cfg.blockPopups?'btn on':'btn';" +
+      "  root.innerHTML='<div class=\"bar\">'+" +
+      "    '<button class=\"btn\" id=\"px_bk\" title=\"رجوع\">◀</button>'+" +
+      "    '<button class=\"btn\" id=\"px_fw\" title=\"تقدم\">▶</button>'+" +
+      "    '<button class=\"btn\" id=\"px_rl\" title=\"تحديث\">↻</button>'+" +
+      "    '<button class=\"btn\" id=\"px_hm\" title=\"الرئيسية\">🏠</button>'+" +
+      "    '<input class=\"urlbox\" id=\"px_in\" value=\"\" placeholder=\"اكتب رابط أو بحث...\">'+" +
+      "    '<button class=\"btn\" id=\"px_dl\" title=\"إجبار التحميل\">⬇</button>'+" +
+      "    '<button class=\"'+starCls+'\" id=\"px_bm\" title=\"مفضلة\">★</button>'+" +
+      "    '<button class=\"'+shCls+'\" id=\"px_sh\" title=\"درع الإعلانات\">🛡<span id=\"px_cnt\"></span></button>'+" +
+      "    '<button class=\"btn\" id=\"px_cp\" title=\"نسخ الرابط\">📋</button>'+" +
+      "    '<button class=\"btn\" id=\"px_fl\" title=\"تبديل فوق/تحت\">⇅</button>'+" +
+      "    '<button class=\"btn\" id=\"px_mn\" title=\"تصغير\">—</button>'+" +
+      "  '</div><div class=\"popbox\" id=\"px_pops\"></div>';" +
+      "  var inp=sh.getElementById('px_in');inp.value=C;" +
+      "  inp.onkeydown=function(e){if(e.key==='Enter'){e.preventDefault();navInput(inp.value,false)}};" +
+      "  sh.getElementById('px_bk').onclick=function(){history.back()};" +
+      "  sh.getElementById('px_fw').onclick=function(){history.forward()};" +
+      "  sh.getElementById('px_rl').onclick=function(){location.reload()};" +
+      "  sh.getElementById('px_hm').onclick=function(){location.href=P+K+'/__home__'};" +
+      "  sh.getElementById('px_dl').onclick=function(){location.href=P+K+'/__dl__/go/'+C};" +
+      "  sh.getElementById('px_bm').onclick=function(){toggleBookmark();render()};" +
+      "  sh.getElementById('px_cp').onclick=function(){if(navigator.clipboard)navigator.clipboard.writeText(C);var b=sh.getElementById('px_cp');b.textContent='✓';setTimeout(function(){b.textContent='📋'},1200)};" +
+      "  sh.getElementById('px_fl').onclick=function(){cfg.pos=cfg.pos==='top'?'bottom':'top';saveCfg(cfg);render()};" +
+      "  sh.getElementById('px_mn').onclick=function(){cfg.minimized=true;saveCfg(cfg);render()};" +
+      "  var pops=sh.getElementById('px_pops');" +
+      "  sh.getElementById('px_sh').onclick=function(){" +
+      "    if(pops.style.display==='block'){pops.style.display='none';return}" +
+      "    var h='<div style=\"display:flex;justify-content:space-between;align-items:center\"><b>درع الإعلانات المنبثقة</b><button id=\"px_tog_p\" class=\"btn\" style=\"height:26px;font-size:11px\">'+(cfg.blockPopups?'مفعّل (إيقاف)':'معطّل (تفعيل)')+'</button></div>';" +
+      "    if(!blockedPopups.length){h+='<div style=\"margin-top:8px;color:#94a3b8\">مفيش نوافذ اتمنعت في الصفحة دي.</div>'}else{h+='<div style=\"margin-top:6px;color:#cbd5e1\">روابط حاولت تفتح نافذة جديدة (اضغط لفتحها جوه البروكسي):</div>';blockedPopups.forEach(function(x){h+='<a class=\"popitem\" href=\"'+x.proxied+'\">'+x.url+'</a>'})}" +
+      "    pops.innerHTML=h;pops.style.display='block';" +
+      "    sh.getElementById('px_tog_p').onclick=function(){cfg.blockPopups=!cfg.blockPopups;saveCfg(cfg);render()}" +
+      "  };" +
+      "  window.__pxUpdateShield=function(){var c=sh.getElementById('px_cnt');if(c&&blockedPopups.length)c.textContent=' '+blockedPopups.length};" +
+      "  window.__pxUpdateShield();" +
+      "}" +
+      "render();" +
+      "(document.body||document.documentElement).appendChild(host);" +
+      "}" +
+      "if(document.readyState==='loading'){document.addEventListener('DOMContentLoaded',initUI)}else{initUI()}"
+    ) : "") +
+    "})();";
+
+  return `<script>${hook}</script>`;
+}
+
+function createHtmlRewriter(targetUrl, proxyOrigin, keyPrefix, isExternal, injectHook, injectToolbar) {
   let effectiveBase = targetUrl;
 
   const rewriteAttr = (attrName) => ({
@@ -427,15 +546,18 @@ function createHtmlRewriter(targetUrl, proxyOrigin, keyPrefix, isExternal) {
     },
   });
 
-  // سكريبت صائد النوافذ والروابط الديناميكية المحسّن
-  const hookScript = `<script>(function(){if(window.__px)return;window.__px=1;var P=location.origin,K=${JSON.stringify(keyPrefix)},C=${JSON.stringify(targetUrl.href)},T=${JSON.stringify(targetUrl.origin)},E=${isExternal ? 1 : 0};function w(u){if(!u||typeof u!=="string")return u;var s=u.trim();if(!s||s[0]==="#"||s.indexOf(P+K+"/go/")===0||/^(javascript|mailto|tel|data|blob|about|magnet):/i.test(s))return u;try{if(s.indexOf(P+"/")===0){var x=new URL(s);return E&&x.pathname.indexOf(K+"/go/")!==0?P+K+"/go/"+T+x.pathname+x.search+x.hash:u}if(s[0]==="/"&&s[1]!=="/"){if(K&&s.indexOf(K+"/")===0)return u;return E?P+K+"/go/"+T+s:K+s}var r=new URL(s,C);if(r.protocol!=="http:"&&r.protocol!=="https:")return u;return(!E&&r.origin===T)?K+r.pathname+r.search+r.hash:P+K+"/go/"+r.href}catch(e){return u}}window.open=function(u){if(u)location.href=w(u);return null;};document.addEventListener("click",function(e){var a=e.target.closest("a");if(a&&a.href){a.target="_self";var n=w(a.href);if(n!==a.href){a.href=n;}}},true);try{var _c=HTMLAnchorElement.prototype.click;HTMLAnchorElement.prototype.click=function(){if(this.href){this.target="_self";this.href=w(this.href);}return _c.apply(this,arguments);};}catch(e){}var f=window.fetch;window.fetch=function(a,b){try{if(typeof a==="string")a=w(a);else if(a instanceof URL)a=w(a.href);else if(a&&a.url)a=new Request(w(a.url),a)}catch(e){}return f.call(this,a,b)};var o=XMLHttpRequest.prototype.open;XMLHttpRequest.prototype.open=function(m,u){try{if(typeof u==="string")arguments[1]=w(u);else if(u instanceof URL)arguments[1]=w(u.href)}catch(e){}return o.apply(this,arguments)};document.addEventListener("submit",function(e){var m=e.target;if(m&&m.tagName==="FORM"){var a=m.getAttribute("action");if(a)m.setAttribute("action",w(a))}},true)})();</script>`;
+  let rewriter = new HTMLRewriter();
 
-  return new HTMLRewriter()
-    .on("head", {
+  if (injectHook) {
+    const clientCode = buildClientInjection(targetUrl, keyPrefix, isExternal, injectToolbar);
+    rewriter = rewriter.on("head", {
       element(el) {
-        el.prepend(hookScript, { html: true });
+        el.prepend(clientCode, { html: true });
       },
-    })
+    });
+  }
+
+  return rewriter
     .on("base[href]", {
       element(el) {
         const val = el.getAttribute("href");
@@ -467,7 +589,7 @@ function createHtmlRewriter(targetUrl, proxyOrigin, keyPrefix, isExternal) {
     .on("video[poster]", rewriteAttr("poster"))
     .on("a[target]", {
       element(el) {
-        el.setAttribute("target", "_self"); // منع فتح نوافذ جديدة
+        el.setAttribute("target", "_self");
       },
     })
     .on("script[integrity], link[integrity]", {
@@ -586,6 +708,206 @@ function renderLoginUI() {
   <body><form method="GET"><h3 style="margin:0">أدخل كلمة المرور</h3><input type="password" name="__key" placeholder="Secret Key" required><button type="submit">دخول</button></form></body></html>`;
   return new Response(html, {
     status: 401,
+    headers: { "content-type": "text/html; charset=utf-8" },
+  });
+}
+
+function renderBrowserHome(keyPrefix) {
+  const safeKey = safeJson(keyPrefix);
+  const html = `<!doctype html><html lang="ar" dir="rtl"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Cloud Mini Browser</title>
+  <style>
+    *{box-sizing:border-box}
+    body{font-family:system-ui,-apple-system,sans-serif;background:radial-gradient(circle at top,#1e293b,#020617);color:#e2e8f0;margin:0;min-height:100vh;padding:1.25rem}
+    .wrap{max-width:760px;margin:0 auto}
+    .hero{text-align:center;margin:1.2rem 0 1.5rem}
+    .hero h1{margin:0;font-size:1.6rem;background:linear-gradient(90deg,#60a5fa,#38bdf8);-webkit-background-clip:text;-webkit-text-fill-color:transparent}
+    .hero p{margin:.35rem 0 0;color:#94a3b8;font-size:.9rem}
+    .card{background:rgba(15,23,42,.85);border:1px solid #1e293b;border-radius:16px;padding:1.15rem;margin-bottom:1rem;box-shadow:0 10px 30px rgba(0,0,0,.35)}
+    .omnibar{display:flex;gap:8px;flex-wrap:wrap}
+    .omnibar input{flex:1;min-width:200px;padding:.85rem 1rem;border-radius:12px;border:1px solid #334155;background:#020617;color:#fff;font-size:1rem;direction:ltr;outline:none}
+    .omnibar input:focus{border-color:#3b82f6}
+    .btn{padding:.8rem 1.2rem;border-radius:12px;border:none;background:#2563eb;color:#fff;font-size:.95rem;font-weight:600;cursor:pointer;display:inline-flex;align-items:center;gap:6px}
+    .btn:hover{background:#1d4ed8}
+    .btn.sec{background:#1e293b;border:1px solid #334155}
+    .opts{display:flex;flex-wrap:wrap;gap:12px;align-items:center;justify-content:space-between;margin-top:.85rem;font-size:.88rem;color:#cbd5e1}
+    select{background:#020617;color:#fff;border:1px solid #334155;border-radius:8px;padding:.4rem .6rem;font-size:.85rem}
+    .grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(135px,1fr));gap:10px;margin-top:.75rem}
+    .tile{position:relative;background:#1e293b;border:1px solid #334155;border-radius:12px;padding:.75rem;text-align:center;cursor:pointer;transition:.15s;text-decoration:none;color:#f1f5f9;display:block}
+    .tile:hover{border-color:#3b82f6;transform:translateY(-2px)}
+    .tile-title{font-weight:600;font-size:.88rem;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+    .tile-url{font-size:.72rem;color:#94a3b8;direction:ltr;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin-top:3px}
+    .del{position:absolute;top:4px;left:6px;background:none;border:none;color:#94a3b8;cursor:pointer;font-size:14px;padding:0 4px}
+    .del:hover{color:#f87171}
+    .hlist{display:flex;flex-direction:column;gap:6px;margin-top:.75rem;max-height:220px;overflow:auto}
+    .hitem{display:flex;justify-content:space-between;align-items:center;gap:8px;background:#1e293b;padding:.55rem .8rem;border-radius:10px;text-decoration:none;color:#e2e8f0;font-size:.86rem}
+    .hitem span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+    .hurl{color:#94a3b8;font-size:.75rem;direction:ltr;max-width:45%}
+    .row-hdr{display:flex;justify-content:space-between;align-items:center;gap:8px}
+    h3{margin:0;font-size:1rem;color:#f8fafc}
+    .add-bm{display:none;margin-top:.75rem;gap:6px;flex-wrap:wrap}
+    .add-bm input{flex:1;min-width:130px;padding:.55rem .75rem;border-radius:8px;border:1px solid #334155;background:#020617;color:#fff;font-size:.85rem}
+  </style></head>
+  <body>
+    <div class="wrap">
+      <div class="hero">
+        <h1>🌐 المتصفح السحابي السريع</h1>
+        <p>تصفح المواقع واستكمل تحميل الملفات الضخمة مباشرة بدون قيود</p>
+      </div>
+
+      <div class="card">
+        <div class="omnibar">
+          <input id="q" type="text" placeholder="اكتب رابط موقع (https://...) أو ابحث عن أي شيء..." autocomplete="off">
+          <button class="btn" onclick="launch(false)">فتح / بحث</button>
+          <button class="btn sec" onclick="launch(true)" title="إجبار التحميل المباشر للملف">⬇️ تحميل مباشر</button>
+        </div>
+        <div class="opts">
+          <label>محرك البحث:
+            <select id="eng" onchange="saveSet()">
+              <option value="bing">Bing</option>
+              <option value="ddg">DuckDuckGo Lite</option>
+              <option value="wiki_ar">ويكيبيديا عربي</option>
+              <option value="wiki_en">Wikipedia EN</option>
+            </select>
+          </label>
+          <label style="cursor:pointer"><input type="checkbox" id="showBar" onchange="saveSet()"> إظهار شريط المتصفح جوه المواقع</label>
+          <label style="cursor:pointer"><input type="checkbox" id="blkPop" onchange="saveSet()"> درع الإعلانات المنبثقة</label>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="row-hdr">
+          <h3>⭐ المواقع المفضلة</h3>
+          <button class="btn sec" style="padding:.4rem .75rem;font-size:.8rem" onclick="toggleAdd()">+ إضافة موقع</button>
+        </div>
+        <div class="add-bm" id="addBox">
+          <input id="bmName" placeholder="اسم الموقع (مثلاً: أرشيف)">
+          <input id="bmUrl" placeholder="https://example.com" style="direction:ltr">
+          <button class="btn" style="padding:.5rem .9rem;font-size:.85rem" onclick="addBm()">حفظ</button>
+        </div>
+        <div class="grid" id="bmGrid"></div>
+      </div>
+
+      <div class="card">
+        <div class="row-hdr">
+          <h3>🕘 آخر الزيارات</h3>
+          <button class="btn sec" style="padding:.4rem .75rem;font-size:.8rem" onclick="clearHist()">مسح السجل</button>
+        </div>
+        <div class="hlist" id="histList"></div>
+      </div>
+    </div>
+
+    <script>
+      var K=${safeKey};
+      var DEFAULTS=[
+        {title:"أرشيف الإنترنت",url:"https://archive.org"},
+        {title:"GitHub",url:"https://github.com"},
+        {title:"ويكيبيديا",url:"https://ar.wikipedia.org"},
+        {title:"Bing بحث",url:"https://www.bing.com"},
+        {title:"توزيعات Ubuntu",url:"https://releases.ubuntu.com"}
+      ];
+      function getCfg(){
+        try{return Object.assign({showBar:true,blockPopups:true,pos:"top",minimized:false,engine:"bing"},JSON.parse(localStorage.getItem("__px_settings_v1")||"{}"))}
+        catch(e){return{showBar:true,blockPopups:true,pos:"top",minimized:false,engine:"bing"}}
+      }
+      function loadUI(){
+        var c=getCfg();
+        document.getElementById("eng").value=c.engine||"bing";
+        document.getElementById("showBar").checked=c.showBar!==false;
+        document.getElementById("blkPop").checked=c.blockPopups!==false;
+        renderBms();
+        renderHist();
+      }
+      function saveSet(){
+        var c=getCfg();
+        c.engine=document.getElementById("eng").value;
+        c.showBar=document.getElementById("showBar").checked;
+        c.blockPopups=document.getElementById("blkPop").checked;
+        localStorage.setItem("__px_settings_v1",JSON.stringify(c));
+      }
+      function launch(dl){
+        var q=document.getElementById("q").value.trim();
+        if(!q)return;
+        var isUrl=/^https?:\\/\\//i.test(q)||(!/\\s/.test(q)&&/^[a-z0-9-]+(\\.[a-z0-9-]+)+([\\/:?#].*)?$/i.test(q));
+        var dest;
+        if(isUrl){
+          dest=/^https?:\\/\\//i.test(q)?q:"https://"+q;
+        }else{
+          var eng=document.getElementById("eng").value;
+          var map={
+            bing:"https://www.bing.com/search?q=",
+            ddg:"https://lite.duckduckgo.com/lite/?q=",
+            wiki_ar:"https://ar.wikipedia.org/w/index.php?search=",
+            wiki_en:"https://en.wikipedia.org/w/index.php?search="
+          };
+          dest=(map[eng]||map.bing)+encodeURIComponent(q);
+        }
+        location.href=K+(dl?"/__dl__":"")+"/go/"+dest;
+      }
+      document.getElementById("q").addEventListener("keydown",function(e){if(e.key==="Enter")launch(false)});
+      function getBms(){
+        try{
+          var raw=localStorage.getItem("__px_bookmarks_v1");
+          if(!raw){localStorage.setItem("__px_bookmarks_v1",JSON.stringify(DEFAULTS));return DEFAULTS}
+          return JSON.parse(raw);
+        }catch(e){return DEFAULTS}
+      }
+      function renderBms(){
+        var bms=getBms();
+        var g=document.getElementById("bmGrid");
+        g.innerHTML="";
+        bms.forEach(function(b,i){
+          var el=document.createElement("div");
+          el.className="tile";
+          el.innerHTML='<button class="del" title="حذف" onclick="event.stopPropagation();delBm('+i+')">×</button><div class="tile-title"></div><div class="tile-url"></div>';
+          el.querySelector(".tile-title").textContent=b.title;
+          el.querySelector(".tile-url").textContent=b.url.replace(/^https?:\\/\\//,"");
+          el.onclick=function(){location.href=K+"/go/"+b.url};
+          g.appendChild(el);
+        });
+      }
+      function toggleAdd(){
+        var x=document.getElementById("addBox");
+        x.style.display=x.style.display==="flex"?"none":"flex";
+      }
+      function addBm(){
+        var t=document.getElementById("bmName").value.trim();
+        var u=document.getElementById("bmUrl").value.trim();
+        if(!u)return;
+        if(!/^https?:\\/\\//i.test(u))u="https://"+u;
+        var bms=getBms();
+        bms.unshift({title:t||u,url:u});
+        localStorage.setItem("__px_bookmarks_v1",JSON.stringify(bms));
+        document.getElementById("bmName").value="";
+        document.getElementById("bmUrl").value="";
+        toggleAdd();
+        renderBms();
+      }
+      function delBm(i){
+        var bms=getBms();bms.splice(i,1);
+        localStorage.setItem("__px_bookmarks_v1",JSON.stringify(bms));
+        renderBms();
+      }
+      function renderHist(){
+        var h=[];try{h=JSON.parse(localStorage.getItem("__px_history_v1")||"[]")}catch(e){}
+        var box=document.getElementById("histList");
+        if(!h.length){box.innerHTML='<div style="color:#64748b;font-size:.85rem">مفيش زيارات مسجلة لسه.</div>';return}
+        box.innerHTML="";
+        h.forEach(function(item){
+          var a=document.createElement("a");
+          a.className="hitem";
+          a.href=K+"/go/"+item.url;
+          a.innerHTML='<span></span><span class="hurl"></span>';
+          a.children[0].textContent=item.title||item.url;
+          a.children[1].textContent=item.url;
+          box.appendChild(a);
+        });
+      }
+      function clearHist(){localStorage.removeItem("__px_history_v1");renderHist()}
+      loadUI();
+    </script>
+  </body></html>`;
+  return new Response(html, {
+    status: 200,
     headers: { "content-type": "text/html; charset=utf-8" },
   });
 }
